@@ -6,9 +6,9 @@
 
 use lazy_static::lazy_static;
 
-use crate::counter::IntCounter;
+use crate::counter::Counter;
 use crate::desc::Desc;
-use crate::gauge::IntGauge;
+use crate::gauge::{Gauge, IntGauge};
 use crate::metrics::{Collector, Opts};
 use crate::proto;
 
@@ -25,12 +25,12 @@ const METRICS_NUMBER: usize = 7;
 pub struct ProcessCollector {
     pid: pid_t,
     descs: Vec<Desc>,
-    cpu_total: IntCounter,
+    cpu_total: Counter,
     open_fds: IntGauge,
     max_fds: IntGauge,
     vsize: IntGauge,
     rss: IntGauge,
-    start_time: IntGauge,
+    start_time: Gauge,
     threads: IntGauge,
 }
 
@@ -40,7 +40,7 @@ impl ProcessCollector {
         let namespace = namespace.into();
         let mut descs = Vec::new();
 
-        let cpu_total = IntCounter::with_opts(
+        let cpu_total = Counter::with_opts(
             Opts::new(
                 "process_cpu_seconds_total",
                 "Total user and system CPU time spent in \
@@ -88,7 +88,7 @@ impl ProcessCollector {
         .unwrap();
         descs.extend(rss.desc().into_iter().cloned());
 
-        let start_time = IntGauge::with_opts(
+        let start_time = Gauge::with_opts(
             Opts::new(
                 "process_start_time_seconds",
                 "Start time of the process since unix epoch \
@@ -100,7 +100,7 @@ impl ProcessCollector {
         // proc_start_time init once because it is immutable
         if let Ok(boot_time) = procfs::boot_time_secs() {
             if let Ok(stat) = procfs::process::Process::myself().and_then(|p| p.stat()) {
-                start_time.set(stat.starttime as i64 / *CLK_TCK + boot_time as i64);
+                start_time.set(stat.starttime as f64 / *CLK_TCK as f64 + boot_time as f64);
             }
         }
         descs.extend(start_time.desc().into_iter().cloned());
@@ -163,12 +163,12 @@ impl Collector for ProcessCollector {
             self.rss.set((stat.rss as i64) * *PAGESIZE);
 
             // cpu
-            let total = (stat.utime + stat.stime) / *CLK_TCK as u64;
+            let total = (stat.utime + stat.stime) as f64 / *CLK_TCK as f64;
             let past = self.cpu_total.get();
             // If two threads are collecting metrics at the same time,
             // the cpu_total counter may have already been updated,
             // and the subtraction may underflow.
-            self.cpu_total.inc_by(total.saturating_sub(past));
+            self.cpu_total.inc_by(total - past);
             cpu_total_mfs = Some(self.cpu_total.collect());
 
             // threads
